@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Claude Bulk Deleter (with Claude Code support)
 // @namespace    http://tampermonkey.net/
-// @version      2.3
+// @version      2.4
 // @description  Bulk delete Claude.ai chats and artifacts. Auto detects org id, paginates, keeps log visible on error, skips starred legacy chats, auto-queues web chats (cowork-remote sessions), confirms inactive/archived Claude Code sessions and artifacts one by one, skips live ones. Collapsible bottom-right pull tab with progress-bar fill.
 // @author       akeslo
 // @match        https://claude.ai/*
@@ -707,15 +707,6 @@
         btn.disabled = false;
         setBtn('Delete Unstarred Chats', 0);
         S.running = false;
-        return;
-      }
-
-      if (!confirm(`This will permanently delete ${describeQueue(chats)}.\n\nAre you sure?`)) {
-        log('user cancelled');
-        btn.disabled = false;
-        setBtn('Delete Unstarred Chats', 0);
-        S.running = false;
-        showLog(false);
         return;
       }
 
