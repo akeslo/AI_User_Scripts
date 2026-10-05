@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Claude Bulk Deleter (with Claude Code support)
 // @namespace    http://tampermonkey.net/
-// @version      2.4
-// @description  Bulk delete Claude.ai chats and artifacts. Auto detects org id, paginates, keeps log visible on error, skips starred legacy chats, auto-queues web chats (cowork-remote sessions), confirms inactive/archived Claude Code sessions and artifacts one by one, skips live ones. Collapsible bottom-right pull tab with progress-bar fill.
+// @version      2.7
+// @description  Bulk delete Claude.ai chats and artifacts. Auto detects org id, paginates, keeps log visible on error, skips starred legacy chats and pinned artifacts, auto-queues web chats (cowork-remote sessions), auto-queues unpinned artifacts, auto-queues inactive/archived Claude Code sessions, skips live ones. Collapsible bottom-right pull tab with progress-bar fill.
 // @author       akeslo
 // @match        https://claude.ai/*
 // @grant        GM_addStyle
@@ -260,7 +260,8 @@
   // and treat pinned the same as starred.
   function isProtectedFromBulkDelete(item) {
     if (!item || typeof item !== 'object') return false;
-    return Boolean(item.is_starred || item.is_pinned || item.starred || item.pinned);
+    return Boolean(item.is_starred || item.is_pinned || item.starred || item.pinned ||
+      item.pinned_at || item.is_favorite || item.favorited);
   }
 
   // Live agent runs must never be offered for deletion at all. Verified against the live
@@ -601,7 +602,11 @@
         fetchFrames(),
         fetchPublishedArtifacts()
       ]);
-      const artifacts = frames.concat(publishedArtifacts);
+      // Pinned artifacts are never offered for deletion.
+      const allArtifacts = frames.concat(publishedArtifacts);
+      const artifacts = allArtifacts.filter(a => !isProtectedFromBulkDelete(a));
+      const pinnedArtifacts = allArtifacts.length - artifacts.length;
+      if (pinnedArtifacts > 0) log(`Skipped ${pinnedArtifacts} pinned artifacts.`);
       await logLibraryArtifactCount();
 
       const normalChats = [];
@@ -640,31 +645,14 @@
 
       if (codeSessions.length > 0) {
         log(`Found ${codeSessions.length} inactive/archived Claude Code sessions.`);
-        let added = 0;
-        for (const s of codeSessions) {
-          if (confirm(`Delete inactive Claude Code session:\n"${s._title}"\nstatus: ${s.status_bucket || s.status}?`)) {
-            S.chats.push(s);
-            added++;
-          }
-        }
-        log(`Individually added ${added} Claude Code sessions to deletion queue.`);
+        S.chats.push(...codeSessions);
+        log(`Queued ${codeSessions.length} inactive Claude Code sessions.`);
       }
 
-      // Artifacts outlive the chats that made them and deletion is permanent, so - like real
-      // Claude Code sessions - each one is confirmed individually rather than bulk-queued.
+      // Unpinned artifacts are bulk-queued; the two-click arm/confirm is the gate.
       if (artifacts.length > 0) {
-        log(`Found ${artifacts.length} artifacts.`);
-        let addedArtifacts = 0;
-        for (let i = 0; i < artifacts.length; i++) {
-          const a = artifacts[i];
-          const kind = a._kind === 'frame' ? 'artifact' : 'published artifact';
-          const desc = a.description ? `\n${a.description}` : '';
-          if (confirm(`Delete ${kind} ${i + 1} of ${artifacts.length}:\n"${a._title}"${desc}\n\nThis is permanent and cannot be undone.`)) {
-            S.chats.push(a);
-            addedArtifacts++;
-          }
-        }
-        log(`Individually added ${addedArtifacts} of ${artifacts.length} artifacts to deletion queue.`);
+        S.chats.push(...artifacts);
+        log(`Queued ${artifacts.length} unpinned artifacts.`);
       }
 
       // de-dupe by _id before arming, in case the same chat/session surfaced from more than one source
