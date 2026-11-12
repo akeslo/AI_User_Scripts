@@ -155,3 +155,40 @@ describe('Claude Bulk Deleter — live-session guard on Claude Code sessions', (
     expect(api().isInactiveCodeSession(undefined)).toBe(false);
   });
 });
+
+describe('Claude Bulk Deleter — artifacts listing (/api/frame/artifacts)', () => {
+  it('pages through, keeps the starred flag so the guard skips them, and drops artifacts shared with you', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({
+        artifacts: [
+          { id: 'a1', rel: 'mine', title: 'Starred', starred: true },
+          { id: 'a2', rel: 'mine', title: 'Plain' },
+          { id: 'a3', rel: 'shared', title: 'Someone else' },
+        ],
+        next_page_token: 'tok 2',
+      }))
+      .mockResolvedValueOnce(jsonResponse({ artifacts: [{ id: 'a4', rel: 'mine', title: 'Old' }] }));
+    const api = loadClaudeApi({ fetch: fetchMock });
+
+    const items = await api.fetchFrames();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [url1, opts1] = fetchMock.mock.calls[0];
+    expect(url1).toBe('https://claude.ai/api/frame/artifacts?rel=all&empty=exclude&limit=48&sort=last_viewed&org=org-test-123');
+    expect(opts1.headers).toMatchObject({ 'x-frame-cp': 'go' });
+    expect(fetchMock.mock.calls[1][0]).toContain('&page_token=tok%202');
+
+    expect(items.map((i) => i._id)).toEqual(['a1', 'a2', 'a4']);
+    expect(items.every((i) => i._kind === 'frame')).toBe(true);
+    expect(items.filter((i) => !api.isProtectedFromBulkDelete(i)).map((i) => i._id)).toEqual(['a2', 'a4']);
+  });
+
+  it('keeps what it already listed when a later page fails', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ artifacts: [{ id: 'a1', rel: 'mine' }], next_page_token: 't' }))
+      .mockResolvedValueOnce(jsonResponse({}, false, 500));
+    const api = loadClaudeApi({ fetch: fetchMock });
+
+    expect((await api.fetchFrames()).map((i) => i._id)).toEqual(['a1']);
+  });
+});

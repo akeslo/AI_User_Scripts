@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Claude Bulk Deleter (with Claude Code support)
 // @namespace    http://tampermonkey.net/
-// @version      2.7
+// @version      2.8
 // @description  Bulk delete Claude.ai chats and artifacts. Auto detects org id, paginates, keeps log visible on error, skips starred legacy chats and pinned artifacts, auto-queues web chats (cowork-remote sessions), auto-queues unpinned artifacts, auto-queues inactive/archived Claude Code sessions, skips live ones. Collapsible bottom-right pull tab with progress-bar fill.
 // @author       akeslo
 // @match        https://claude.ai/*
@@ -314,8 +314,8 @@
   // ARTIFACTS. claude.ai has THREE things called "artifacts", on different APIs:
   //
   //   1. Frames        - the cards on /code/artifacts. This is what the sidebar "Artifacts" link
-  //                      shows and what most people mean. GET /api/frame/frames?limit&org,
-  //                      keyed by `slug`. Delete: DELETE /api/frame/<slug>?org=<org>
+  //                      shows and what most people mean. GET /api/frame/artifacts (paginated,
+  //                      has `starred`), keyed by `id`. Delete: DELETE /api/frame/<id>?org=<org>
   //                      (note: NOT /api/frame/frames/<slug> - that 404s).
   //   2. Published     - public claude.site share links.
   //                      GET/DELETE /api/organizations/<org>/published_artifacts/<uuid>
@@ -336,36 +336,52 @@
     });
   }
 
+  // Listed from /api/frame/artifacts, the endpoint claude.ai's own Artifacts page uses since 2026-11.
+  // The older /api/frame/frames still answers but has no `starred` field, so the star guard
+  // could not see starred artifacts and queued them for deletion. Here `id` is the same slug
+  // the delete route takes. rel=all also lists artifacts shared with you; only rel 'mine'
+  // is offered, since the others are not yours to delete.
   async function fetchFrames() {
     if (!orgId) return [];
+    const out = [];
+    let token = '';
+    let pages = 0;
+    let shared = 0;
     try {
-      const resp = await fetch(`${location.origin}/api/frame/frames?limit=100&org=${encodeURIComponent(orgId)}`, {
-        credentials: 'include',
-        cache: 'no-store',
-        headers: frameHeaders()
-      });
-      if (!resp.ok) {
-        log(`fetch artifacts (frames) failed status ${resp.status}`);
-        return [];
-      }
-      const data = await resp.json();
-      const arr = Array.isArray(data.frames) ? data.frames : [];
-      if (arr.length >= 100) log('note: 100-artifact cap hit, older artifacts may exist.');
-      const out = [];
-      for (const f of arr) {
-        if (!f || !f.slug) continue;
-        out.push({
-          ...f,
-          _kind: 'frame',
-          _id: f.slug,
-          _title: f.title || '(untitled artifact)'
+      do {
+        const url = `${location.origin}/api/frame/artifacts?rel=all&empty=exclude&limit=48&sort=last_viewed&org=${encodeURIComponent(orgId)}` +
+          (token ? `&page_token=${encodeURIComponent(token)}` : '');
+        const resp = await fetch(url, {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: frameHeaders()
         });
-      }
+        if (!resp.ok) {
+          log(`fetch artifacts failed status ${resp.status}`);
+          return out;
+        }
+        const data = await resp.json();
+        const arr = Array.isArray(data.artifacts) ? data.artifacts : [];
+        for (const a of arr) {
+          if (!a || !a.id) continue;
+          if (a.rel !== 'mine') { shared++; continue; }
+          out.push({
+            ...a,
+            _kind: 'frame',
+            _id: a.id,
+            _title: a.title || '(untitled artifact)'
+          });
+        }
+        token = typeof data.next_page_token === 'string' ? data.next_page_token : '';
+        pages++;
+      } while (token && pages < 50);
+      if (token) log('note: 50-page safety stop hit, older artifacts may exist.');
+      if (shared) log(`Skipped ${shared} artifacts shared with you (not yours to delete).`);
       log(`fetched ${out.length} artifacts`);
       return out;
     } catch (e) {
       log(`fetch artifacts error ${String(e)}`);
-      return [];
+      return out;
     }
   }
 
